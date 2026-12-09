@@ -18,7 +18,6 @@ import tempfile
 import argparse
 
 import dmgbuild
-import magic
 import six
 
 # Improved logging setup
@@ -48,9 +47,10 @@ class MacAppBuilder:
                     pass
             
             # Use a safer approach to load config
-            config_globals = {}
+            self.config_globals = {}
             with open(self.config_file_path, 'r', encoding=encoding) as fp:
-                exec(compile(fp.read(), self.config_file_path, 'exec'), config_globals)
+                exec(compile(fp.read(), self.config_file_path, 'exec'), self.config_globals)
+            config_globals = self.config_globals
             
             # Extract configuration variables
             self.config = {k: v for k, v in config_globals.items() 
@@ -64,7 +64,7 @@ class MacAppBuilder:
         """Validate required configuration variables"""
         required_vars = [
             'APP_NAME', 'OUTPUT_FOLDER', 'VERSION', 
-            'AUTHOR', 'CONDA_ENV_PATH', 'ENTRY_SCRIPT', 'IDENTIFIER'
+            'AUTHOR', 'ENV_PATH', 'ENTRY_SCRIPT', 'IDENTIFIER'
         ]
         
         missing = [var for var in required_vars if var not in self.config]
@@ -73,12 +73,12 @@ class MacAppBuilder:
             sys.exit(1)
         
         # Expand paths
-        self.config['CONDA_ENV_PATH'] = os.path.expanduser(self.config['CONDA_ENV_PATH'])
+        self.config['ENV_PATH'] = os.path.expanduser(self.config['ENV_PATH'])
         self.config['OUTPUT_FOLDER'] = os.path.expanduser(self.config['OUTPUT_FOLDER'])
         
-        # Validate conda environment exists
-        if not os.path.exists(self.config['CONDA_ENV_PATH']):
-            logger.error(f"Conda environment not found at: {self.config['CONDA_ENV_PATH']}")
+        # Validate environment exists
+        if not os.path.exists(self.config['ENV_PATH']):
+            logger.error(f"Environment not found at: {self.config['ENV_PATH']}")
             sys.exit(1)
         
         # Set up derived paths
@@ -87,6 +87,9 @@ class MacAppBuilder:
         self.macos_dir = os.path.join(self.app_file, 'Contents/MacOS')
         self.resource_dir = os.path.join(self.app_file, 'Contents/Resources')
         self.app_script = os.path.join(self.macos_dir, self.config['APP_NAME'])
+        # settings.py hooks (extra(), fix_paths(), ...) resolve RESOURCE_DIR
+        # in the exec'd module globals, not in self.config
+        self.config_globals['RESOURCE_DIR'] = self.resource_dir
     
     def find_and_replace(self, path, search, replace, exclusions=None):
         """Improved find and replace with better error handling"""
@@ -147,7 +150,9 @@ class MacAppBuilder:
         
         # try:
         self.create_app_structure()
-        self.copy_conda_env()
+        self.copy_env()
+        if callable(self.config.get('extra')):
+            self.config['extra']()
         self.copy_icon()
         self.create_plist()
         self.create_launcher_script()
@@ -199,20 +204,20 @@ exec "$RESOURCES_DIR/bin/python" "$RESOURCES_DIR/bin/{entry_script}" "$@"
         # Make executable
         os.chmod(self.app_script, 0o755)
     
-    def copy_conda_env(self):
-        """Copy conda environment with progress indication"""
-        logger.info("Copying Anaconda environment (this may take a while)...")
+    def copy_env(self):
+        """Copy environment with progress indication"""
+        logger.info("Copying environment (this may take a while)...")
         
         # If specific folders are defined, copy only those
-        if 'CONDA_FOLDERS' in self.config:
-            for folder in self.config['CONDA_FOLDERS']:
-                src = os.path.join(self.config['CONDA_ENV_PATH'], folder)
+        if 'FOLDERS' in self.config:
+            for folder in self.config['FOLDERS']:
+                src = os.path.join(self.config['ENV_PATH'], folder)
                 dst = os.path.join(self.resource_dir, folder)
                 if os.path.exists(src):
                     shutil.copytree(src, dst, symlinks=True)
         else:
             # Copy entire environment
-            shutil.copytree(self.config['CONDA_ENV_PATH'], self.resource_dir,
+            shutil.copytree(self.config['ENV_PATH'], self.resource_dir,
                             symlinks=True, dirs_exist_ok=True)
     
     def cleanup_bundle(self):
@@ -227,11 +232,9 @@ exec "$RESOURCES_DIR/bin/python" "$RESOURCES_DIR/bin/{entry_script}" "$@"
             'include/',
             'share/doc/',
             'share/man/',
-            'conda-meta/',
-            'pkgs/',
         ]
         
-        exclusions = self.config.get('CONDA_EXCLUDE_FILES', []) + default_exclusions
+        exclusions = self.config.get('EXCLUDE_FILES', []) + default_exclusions
         
         for pattern in exclusions:
             for path in Path(self.resource_dir).rglob(pattern):
@@ -248,11 +251,11 @@ exec "$RESOURCES_DIR/bin/python" "$RESOURCES_DIR/bin/{entry_script}" "$@"
         """Fix hardcoded paths in the bundle"""
         app_path = os.path.join('/Applications', self.config['APP_NAME'] + '.app', 
                                'Contents', 'Resources')
-        logger.info(f"Replacing {self.config['CONDA_ENV_PATH']} with {app_path}")
+        logger.info(f"Replacing {self.config['ENV_PATH']} with {app_path}")
         
         self.find_and_replace(
             self.resource_dir,
-            self.config['CONDA_ENV_PATH'],
+            self.config['ENV_PATH'],
             app_path,
             exclusions=['site-packages', 'doc', 'Resources/lib/python']
         )
@@ -375,7 +378,7 @@ exec "$RESOURCES_DIR/bin/python" "$RESOURCES_DIR/bin/{entry_script}" "$@"
 def main():
     """Main entry point with argument parsing"""
     parser = argparse.ArgumentParser(
-        description='Build macOS app bundles from Anaconda environments'
+        description='Build macOS app bundles from environments'
     )
     parser.add_argument('config', help='Path to settings.py configuration file')
     parser.add_argument('--clear', action='store_true',

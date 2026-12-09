@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package the Windows conda env into the distributable artifacts:
+# Build the environment (build-env.sh) and package the Windows artifacts:
 #   opensesame_<version>-py313-win64-1.exe  (NSIS installer)
 #   opensesame_<version>-py313-win64-1.zip  (portable env folder)
 #
@@ -8,15 +8,19 @@
 #   ./pack.sh --zip      # portable zip only
 #   ./pack.sh --exe      # NSIS installer only
 #
-# Requires: makensis (NSIS 3) and 7-Zip. Override with MAKENSIS / SEVENZIP.
+# Requires: uv, makensis (NSIS 3) and 7-Zip. Override with MAKENSIS / SEVENZIP.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
+"${SCRIPT_DIR}/build-env.sh"
+
 PY_TAG="py313"
 ENV_NAME="opensesame-${PY_TAG}"
-ENV_DIR="${SCRIPT_DIR}/conda/${ENV_NAME}"
+ENV_DIR="${SCRIPT_DIR}/env/${ENV_NAME}"
+DIST_DIR="${SCRIPT_DIR}/dist"
+mkdir -p "${DIST_DIR}"
 
 VERSION="$(grep -m1 '^version' "${REPO_ROOT}/pyproject.toml" | cut -d'"' -f2)"
 ARTIFACT_VERSION="${VERSION}-${PY_TAG}-win64-1"
@@ -52,6 +56,7 @@ if [[ "${DO_EXE}" == "1" ]]; then
       "${SCRIPT_DIR}/nsi/py3.nsi.tmpl" > "${SCRIPT_DIR}/build.nsi"
 
   (cd "${SCRIPT_DIR}" && MSYS2_ARG_CONV_EXCL='*' "${MAKENSIS_BIN}" /V4 /P3 build.nsi)
+  mv "${SCRIPT_DIR}/opensesame_${ARTIFACT_VERSION}.exe" "${DIST_DIR}/"
 fi
 
 if [[ "${DO_ZIP}" == "1" ]]; then
@@ -61,8 +66,8 @@ if [[ "${DO_ZIP}" == "1" ]]; then
 
   # Rename the env folder to the artifact version before archiving, matching
   # the upstream zip layout.
-  mv "${ENV_DIR}" "${SCRIPT_DIR}/conda/${ARTIFACT}"
-  (cd "${SCRIPT_DIR}/conda" && "${SEVENZIP_BIN}" a -y "../${ARTIFACT}.zip" "${ARTIFACT}")
+  mv "${ENV_DIR}" "${SCRIPT_DIR}/env/${ARTIFACT}"
+  (cd "${SCRIPT_DIR}/env" && "${SEVENZIP_BIN}" a -y "../dist/${ARTIFACT}.zip" "${ARTIFACT}")
 fi
 
-echo "Created ${ARTIFACT}.exe / ${ARTIFACT}.zip in ${SCRIPT_DIR}"
+echo "Created ${ARTIFACT}.exe / ${ARTIFACT}.zip in ${DIST_DIR}"

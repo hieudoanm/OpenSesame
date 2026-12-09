@@ -1,86 +1,72 @@
 #!/usr/bin/env bash
-# Build the Linux conda environment for OpenSesame (py313, x64).
+# Build the Linux environment for OpenSesame (py313, x64).
 #
 # Usage:
 #   ./build-env.sh
 #
-# Requires: conda (set CONDA_HOME if not ~/miniconda3) and the system
-# libraries listed in the comments below (the CI workflow installs them).
-# Produces conda env "opensesame-py313"; pack.sh then creates the tarball.
+# Requires: uv on PATH (astral-sh/setup-uv in CI), the system libraries listed
+# in the comments below (the CI workflow installs them), and ffmpeg libraries
+# for ffpyplayer (libavcodec etc., also installed by CI).
+# Produces a self-contained environment at ./env/opensesame-py313; pack.sh
+# then creates the tarball.
 #
 # The pip steps mirror linux-installer.sh (the venv-based installer shipped
 # at the repo root), except opensesame-core is installed from the local
-# checkout (${OPENSESAME_SRC}) instead of PyPI.
+# checkout (${OPENSESAME_SRC}) instead of PyPI. All packages — including
+# psychopy and its dependencies — are pinned in environment-py313-linux-x64.txt.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 export OPENSESAME_SRC="${OPENSESAME_SRC:-${REPO_ROOT}}"
-CONDA_HOME="${CONDA_HOME:-${HOME}/miniconda3}"
 
 PYTHON_VERSION="${PYTHON_VERSION:-3.13}"
-CP_VERSION="cp${PYTHON_VERSION//./}"
-ENV_NAME="opensesame-py${PYTHON_VERSION//./}"
+if [[ "${PYTHON_VERSION}" != "3.13" ]]; then
+  echo "Error: only Python 3.13 has a lockfile (environment-py313-linux-x64.txt)" >&2
+  exit 1
+fi
+ENV_NAME="opensesame-py313"
+ENV_DIR="${SCRIPT_DIR}/env/${ENV_NAME}"
+LOCK="${SCRIPT_DIR}/environment-py313-linux-x64.txt"
 
-if [[ -f "${CONDA_HOME}/etc/profile.d/conda.sh" ]]; then
-  # shellcheck disable=SC1091
-  source "${CONDA_HOME}/etc/profile.d/conda.sh"
-else
-  echo "Could not find conda.sh at ${CONDA_HOME}/etc/profile.d/conda.sh" >&2
-  echo "Set CONDA_HOME to your conda installation root." >&2
+if [[ ! -f "${LOCK}" ]]; then
+  echo "Error: no lockfile ${LOCK}" >&2
+  echo "Generate it with: uv pip compile requirements.in -o $(basename "${LOCK}") \\" >&2
+  echo "  --python-version ${PYTHON_VERSION} --python-platform x86_64-unknown-linux-gnu" >&2
   exit 1
 fi
 
-# wxPython has no PyPI Linux wheels; use the extras.wxpython.org build for
-# Ubuntu 24.04 (cp310-cp313). Only Python 3.10+ is supported.
-case "${CP_VERSION}" in
-  cp310|cp311|cp312|cp313) ;;
-  *)
-    echo "Error: unsupported Python version ${PYTHON_VERSION} (need 3.10-3.13)" >&2
-    exit 1
-    ;;
-esac
-WXPYTHON_URL="https://extras.wxpython.org/wxPython4/extras/linux/gtk3/ubuntu-24.04/wxpython-4.2.3-${CP_VERSION}-${CP_VERSION}-linux_x86_64.whl"
+command -v uv >/dev/null 2>&1 || {
+  echo "uv not found on PATH — install it: https://docs.astral.sh/uv/" >&2
+  exit 1
+}
 
-conda env remove -n "${ENV_NAME}" -y || true
-conda create -n "${ENV_NAME}" "python=${PYTHON_VERSION}" -y
-conda activate "${ENV_NAME}"
-
-# NOTE: do not `pip install --upgrade pip` here — clobbering the conda-managed
-# pip makes conda-pack fail its consistency check.
-
-# --- ffpyplayer handling (same stub fallback as linux-installer.sh) ---
-if ! python -m pip install ffpyplayer; then
-  echo "ffpyplayer unavailable — creating a stub package"
-  STUB_DIR="$(mktemp -d /tmp/ffpyplayer-stub.XXXXXX)"
-  mkdir -p "${STUB_DIR}/ffpyplayer"
-  printf '"""Stub ffpyplayer — the real package is not available for this Python version."""\n' \
-    > "${STUB_DIR}/ffpyplayer/__init__.py"
-  cat > "${STUB_DIR}/setup.py" << 'STUBEOF'
-from setuptools import setup, find_packages
-setup(name="ffpyplayer", version="4.3.2", packages=find_packages())
-STUBEOF
-  python -m pip install "${STUB_DIR}"
-  rm -rf "${STUB_DIR}"
+# 1. Self-contained CPython: uv's python-build-standalone distribution is a
+#    relocatable prefix (bin/, lib/), so copying it gives us a conda-env-
+#    equivalent layout without conda.
+uv python install "${PYTHON_VERSION}" --install-dir "${SCRIPT_DIR}/.python"
+PYDIR="$(find "${SCRIPT_DIR}/.python" -maxdepth 1 -type d -name "cpython-${PYTHON_VERSION}.*" | head -1)"
+if [[ -z "${PYDIR}" ]]; then
+  echo "Error: could not locate installed CPython under ${SCRIPT_DIR}/.python" >&2
+  exit 1
 fi
 
-# OpenSesame from the local checkout; extensions/plugins from PyPI (--pre,
-# same as linux-installer.sh).
-python -m pip install "${OPENSESAME_SRC}"
-python -m pip install opensesame-extension-updater opensesame-extension-osweb \
-  opensesame-plugin-psychopy opensesame-plugin-media_player_mpy --pre
+rm -rf "${ENV_DIR}"
+mkdir -p "${SCRIPT_DIR}/env"
+mv "${PYDIR}" "${ENV_DIR}"
 
-python -m pip install https://github.com/smathot/PyGaze/archive/refs/tags/release/0.8.8.tar.gz
+# Allow uv to install into this prefix (it ships an EXTERNALLY-MANAGED marker).
+rm -f "${ENV_DIR}/lib/python${PYTHON_VERSION}/EXTERNALLY-MANAGED"
 
-# expyriment depends on pygame (unavailable for newest Pythons); install
-# --no-deps and provide pygame-ce instead.
-python -m pip install --no-deps \
-  https://github.com/open-cogsci/opensesame-windows-build-scripts/raw/refs/heads/master/libs/expyriment-0.10.0+opensesame2-py3-none-any.whl
-python -m pip install pygame-ce
+# 2. Locked environment, then OpenSesame itself from the local checkout.
+#    All of opensesame-core's dependencies are pinned inside the lockfile, so
+#    --no-deps keeps the env exactly as reviewed.
+export PATH="${ENV_DIR}/bin:${PATH}"
+export LDFLAGS="-L${ENV_DIR}/lib ${LDFLAGS:-}"
+export CPPFLAGS="-I${ENV_DIR}/include/python${PYTHON_VERSION} ${CPPFLAGS:-}"
+export LD_LIBRARY_PATH="${ENV_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+uv pip install --python "${ENV_DIR}/bin/python${PYTHON_VERSION}" --system -r "${LOCK}"
+uv pip install --python "${ENV_DIR}/bin/python${PYTHON_VERSION}" --system --no-deps "${OPENSESAME_SRC}"
 
-python -m pip install "${WXPYTHON_URL}"
-python -m pip install psychopy --ignore-requires-python
-python -m pip install psychopy_visionscience psychopy_sounddevice
-
-conda deactivate
+echo "Environment built at ${ENV_DIR}"

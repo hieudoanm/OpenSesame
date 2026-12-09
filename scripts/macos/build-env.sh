@@ -2,14 +2,19 @@
 set -euo pipefail
 
 # Usage:
-#   ./build_env.sh 3.13
-#   ./build_env.sh py313
-#   ./build_env.sh 313
+#   ./build-env.sh 3.13
+#   ./build-env.sh py313
+#   ./build-env.sh 313
 #
 # Derives:
 #   - Python version (e.g., 3.13)
 #   - Tag digits (e.g., 313)
-#   - Conda env name: opensesame-py{digits} (e.g., opensesame-py313)
+#   - Env name: opensesame-py{digits} (e.g., opensesame-py313)
+#
+# Requires: uv (https://docs.astral.sh/uv/). No conda.
+# Produces a self-contained environment at ./env/opensesame-py{digits}:
+# a uv-managed CPython (python-build-standalone) plus the fully pinned
+# packages from environment-py{digits}-macos-${ARCH}.txt.
 
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 <python-version-or-tag>"
@@ -45,41 +50,50 @@ else
 fi
 
 ENV_NAME="opensesame-py${digits}"
-
-echo "Config:"
-echo "  Python version: ${version}"
-echo "  Tag digits:     ${digits}"
-echo "  Conda env name: ${ENV_NAME}"
-echo
-
+ARCH="${ARCH:-x64}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
-# OpenSesame source checkout to install (requirements.txt references
-# ${OPENSESAME_SRC}); defaults to this repository's root.
-export OPENSESAME_SRC="${OPENSESAME_SRC:-${REPO_ROOT}}"
+LOCK="${SCRIPT_DIR}/environment-py${digits}-macos-${ARCH}.txt"
+ENV_DIR="${SCRIPT_DIR}/env/${ENV_NAME}"
+PYTHON_BIN="python${version}"
 
-# Conda installation root
-CONDA_HOME="${CONDA_HOME:-${HOME}/miniconda3}"
-
-# Source conda initialization
-if [[ -f "${CONDA_HOME}/etc/profile.d/conda.sh" ]]; then
-  # shellcheck disable=SC1091
-  source "${CONDA_HOME}/etc/profile.d/conda.sh"
-else
-  echo "Could not find conda.sh at ${CONDA_HOME}/etc/profile.d/conda.sh" >&2
-  echo "Make sure Miniconda is installed there or set CONDA_HOME." >&2
+if [[ ! -f "${LOCK}" ]]; then
+  echo "Error: no lockfile ${LOCK}" >&2
+  echo "Generate it with: uv pip compile requirements.in -o $(basename "${LOCK}") \\" >&2
+  echo "  --python-version ${version} --python-platform $( [[ "${ARCH}" == "arm64" ]] && echo aarch64 || echo x86_64 )-apple-darwin" >&2
   exit 1
 fi
 
-# Remove existing env if present (ignore error if it doesn't exist)
-conda env remove -n "${ENV_NAME}" -y || true
+command -v uv >/dev/null 2>&1 || {
+  echo "uv not found on PATH — install it: https://docs.astral.sh/uv/" >&2
+  exit 1
+}
 
-# Create and populate environment
-conda create -n "${ENV_NAME}" "python=${version}" -y
-conda activate "${ENV_NAME}"
+# OpenSesame source checkout to install; defaults to this repository's root.
+export OPENSESAME_SRC="${OPENSESAME_SRC:-${REPO_ROOT}}"
 
-python -m pip install -r "${SCRIPT_DIR}/requirements.txt"
-python -m pip install psychopy --ignore-requires-python --no-deps
+# 1. Self-contained CPython: uv's python-build-standalone distribution is a
+#    relocatable prefix (bin/, lib/, include/), so copying it gives us a
+#    conda-env-equivalent layout without conda.
+uv python install "${version}" --install-dir "${SCRIPT_DIR}/.python"
+PYDIR="$(find "${SCRIPT_DIR}/.python" -maxdepth 1 -type d -name "cpython-${version}.*" | head -1)"
+if [[ -z "${PYDIR}" ]]; then
+  echo "Error: could not locate installed CPython under ${SCRIPT_DIR}/.python" >&2
+  exit 1
+fi
 
-conda deactivate
+rm -rf "${ENV_DIR}"
+mkdir -p "${SCRIPT_DIR}/env"
+mv "${PYDIR}" "${ENV_DIR}"
+
+# Allow uv to install into this prefix (it ships an EXTERNALLY-MANAGED marker).
+rm -f "${ENV_DIR}/lib/python${version}/EXTERNALLY-MANAGED"
+
+# 2. Locked environment, then OpenSesame itself from the local checkout.
+#    All of opensesame-core's dependencies are pinned inside the lockfile, so
+#    --no-deps keeps the env exactly as reviewed.
+uv pip install --python "${ENV_DIR}/bin/${PYTHON_BIN}" --system -r "${LOCK}"
+uv pip install --python "${ENV_DIR}/bin/${PYTHON_BIN}" --system --no-deps "${OPENSESAME_SRC}"
+
+echo "Environment built at ${ENV_DIR}"

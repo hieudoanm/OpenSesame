@@ -13,13 +13,10 @@ from pathlib import Path
 # Configure the Python version used in the packaged environment
 PYTHON_VERSION = os.environ.get("PYTHON_VERSION", '3.13')  # e.g., "3.12", "3.13"
 PY_TAG = f"py{PYTHON_VERSION.replace('.', '')}"  # e.g., "py313"
-CONDA_ENV_NAME = f"opensesame-{PY_TAG}"          # e.g., "opensesame-py313"
+ENV_NAME = f"opensesame-{PY_TAG}"          # e.g., "opensesame-py313"
 
 # Get the current user's home directory
 HOME = Path.home()
-
-# Conda installation root (override with CONDA_HOME env var)
-CONDA_HOME = Path(os.environ.get("CONDA_HOME", HOME / "miniconda3"))
 
 # Target architecture for the DMG filename: x64 or arm64
 ARCH = os.environ.get("ARCH", "x64")
@@ -35,25 +32,17 @@ IDENTIFIER = "nl.cogsci.osdoc"
 # The author of this package
 AUTHOR = "Sebastiaan Mathôt"
 
-# Full path to the anaconda environment folder to package (based on Python version)
-CONDA_ENV_PATH = str(CONDA_HOME / "envs" / CONDA_ENV_NAME)
+# Folders to include from the environment, if omitted everything will be copied
+# FOLDERS = ["lib", "bin", "share", "qsci", "ssl", "translations"]
 
-# Alternative: If you want to use conda's current environment:
-# import subprocess
-# CONDA_ENV_PATH = subprocess.check_output(['conda', 'info', '--base']).decode().strip()
-
-# Folders to include from Anaconda environment, if omitted everything will be copied
-# CONDA_FOLDERS = ["lib", "bin", "share", "qsci", "ssl", "translations"]
-
-# Paths of files and folders to remove from the copied anaconda environment,
+# Paths of files and folders to remove from the copied environment,
 # relative to the environment's root.
-CONDA_EXCLUDE_FILES = [
+EXCLUDE_FILES = [
     'bin/*.app',
     'bin/*.prl',
     'bin/qmake',
     'bin/2to3*',
     'bin/autopoint',
-    'conda-meta',
     'include',
     'lib/*.prl',
     'lib/pkg-config',
@@ -61,7 +50,7 @@ CONDA_EXCLUDE_FILES = [
 ]
 
 # Exclude unnecessary translation files
-CONDA_EXCLUDE_FILES += [f'translations/{x}' for x in [
+EXCLUDE_FILES += [f'translations/{x}' for x in [
     'assistant*', 'designer*', 'linguist*', 'qt_*', 'qtbase*', 'qtconnectivity*', 
     'qtdeclarative*', 'qtlocation*', 'qtmultimedia*', 'qtquickcontrols*', 
     'qtscript*', 'qtserialport*', 'qtwebsockets*', 'qtxmlpatterns*'
@@ -70,7 +59,11 @@ CONDA_EXCLUDE_FILES += [f'translations/{x}' for x in [
 # Path to resources - assumes script is run from the build scripts directory
 # You can adjust this path based on your project structure
 BUILD_SCRIPTS_DIR = Path.cwd()  # Current working directory
-RESOURCES_DIR = BUILD_SCRIPTS_DIR / "opensesame_resources"
+
+# Full path to the environment folder to package (created by build-env.sh)
+ENV_PATH = str(BUILD_SCRIPTS_DIR / "env" / ENV_NAME)
+
+RESOURCES_DIR = BUILD_SCRIPTS_DIR / "resources"
 
 # Path to the icon of the app
 ICON_PATH = str(RESOURCES_DIR / "opensesame.icns")
@@ -79,7 +72,7 @@ ICON_PATH = str(RESOURCES_DIR / "opensesame.icns")
 ENTRY_SCRIPT = "opensesame"
 
 # Folder to place created APP and DMG in
-OUTPUT_FOLDER = str(BUILD_SCRIPTS_DIR)
+OUTPUT_FOLDER = str(BUILD_SCRIPTS_DIR / "dist")
 
 # Alternative: Put output on Desktop
 # OUTPUT_FOLDER = str(HOME / "Desktop")
@@ -147,13 +140,13 @@ LOCAL_LIB_FOLDER = "/usr/local/lib"
 # Try to obtain OpenSesame version from OpenSesame source
 # Use configured Python version path, with fallback to auto-detect.
 os_metadata_file = os.path.join(
-    CONDA_ENV_PATH, 'lib', f'python{PYTHON_VERSION}', 'site-packages', 'libopensesame', 'metadata.py'
+    ENV_PATH, 'lib', f'python{PYTHON_VERSION}', 'site-packages', 'libopensesame', 'metadata.py'
 )
 
 # Auto-detect Python version if needed
 if not os.path.exists(os_metadata_file):
     # Try to find the correct Python version by scanning lib/python*
-    lib_path = Path(CONDA_ENV_PATH) / 'lib'
+    lib_path = Path(ENV_PATH) / 'lib'
     try:
         python_dirs = sorted(
             [d for d in lib_path.iterdir() if d.is_dir() and d.name.startswith('python')],
@@ -188,13 +181,13 @@ else:
     print(f"Creating app for {APP_NAME} {LONG_VERSION}")
 
 def extra():
-    """Called after copying conda env to perform OpenSesame-specific modifications"""
+    """Called after copying the environment to perform OpenSesame-specific modifications"""
     # Copy the opensesame entry script to a file with the .py extension
     # otherwise multiprocessing doesn't work
     copy_opensesame_with_py_ext()
     # Create qt.conf files, to enable Qt to find all libraries inside the app
     compose_qtconf()
-    # Fix some hardcoded conda paths
+    # Fix some hardcoded paths
     fix_paths()
 
 def fix_paths():
@@ -249,15 +242,3 @@ def copy_opensesame_with_py_ext():
         )
     except IOError as e:
         print(f"Could not copy opensesame to opensesame.py: {e}")
-
-def cleanup_conda():
-    """Remove unnecessary files from the conda environment (currently unused)"""
-    try:
-        folders = [
-            os.path.join(RESOURCE_DIR, 'translations'),
-        ]
-        for folder in folders:
-            if os.path.exists(folder):
-                shutil.rmtree(folder)
-    except IOError as e:
-        print(f"Error during cleanup: {e}")
